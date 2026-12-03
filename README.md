@@ -41,26 +41,27 @@ dotnet run
 
 <!-- С лабы 2. Блок mermaid GitHub рисует сам. -->
 
+## ER-диаграмма
+
 ```mermaid
 erDiagram
-    vacancies ||--o{ applications : "имеет отклики"
-    
-    vacancies {
-        int id PK
-        string position
-        string company
-        decimal salary
-        boolean isOpen
-        int countOfApplications
+    Vacancy ||--o{ Application : "has"
+
+    Vacancy {
+        int Id PK
+        string Position
+        string Company
+        decimal Salary
+        bool IsOpen
+        int CountOfApplications
     }
-    
-    applications {
-        int id PK
-        int appliedVacancyId FK
-        string name
-        string email
-        string letter
-    }
+
+    Application {
+        int Id PK
+        string Name
+        string Email
+        string Letter "nullable"
+        int AppliedVacancyId FK
     }
 ```
 
