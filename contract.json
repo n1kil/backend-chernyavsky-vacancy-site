@@ -1,27 +1,11 @@
 {
-  "base_url": "http://localhost:8000",
   "resource": "vacancies",
   "id_field": "id",
-  "missing_id": "999999",
-  "list_key": null,
-  "create": { 
-    "position": "C# Разработчик", 
-    "company": "ИП Иванов И.И.", 
-    "salary": 100000, 
-    "isOpen": true 
-  },
-  "update": { 
-    "salary": 150000 
-  },
-  "required_field": "position",
-  "errors": [
-    { "body": { "position": "" }, "field": "position" },
-    { "body": { "company": "" }, "field": "company" },
-    { "body": { "salary": -1 }, "field": "salary" }
-  ],
-  "filter": { 
-    "param": "company", 
-    "value": "ИП Иванов И.И.", 
-    "other": "Яндекс" 
+  "text_field": "position",
+  "create": { "position": "Backend", "company": "Acme", "salary": 100000, "isOpen": true },
+  "child": {
+    "resource": "applications",
+    "create": { "Name": "Иванов", "Email": "nnn@gmail.com" },
+    "parent_field": "appliedVacancyId"
   }
 }
