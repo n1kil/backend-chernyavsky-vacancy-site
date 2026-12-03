@@ -39,10 +39,6 @@ dotnet run
 
 ## ER-диаграмма
 
-<!-- С лабы 2. Блок mermaid GitHub рисует сам. -->
-
-## ER-диаграмма
-
 ```mermaid
 erDiagram
     Vacancy ||--o{ Application : "has"

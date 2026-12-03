@@ -9,14 +9,13 @@ namespace VacancySite.Models
         
         public string Email { get; set; }
 
-        public string Letter {  get;  set; }
+        public string? Letter { get; set; }
 
         public int AppliedVacancyId { get; set; }
 
-        private static int _nextId = 0;
-        public Application(string name, string email, string letter, int appliedVacancyId)
+        public Application() { }
+        public Application(string name, string? email, string letter, int appliedVacancyId)
         {
-            Id = ++_nextId;
             Name = name;
             Email = email;
             Letter = letter;
