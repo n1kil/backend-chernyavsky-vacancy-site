@@ -2,10 +2,8 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Microsoft.VisualBasic;
 using System;
 using System.Linq;
-using System.Reflection.Metadata.Ecma335;
 using VacancySite.Data;
 using VacancySite.Models;
 using Microsoft.EntityFrameworkCore;
@@ -33,31 +31,51 @@ namespace VacancySite
 
             app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 
-            app.MapGet("/api/vacancies", () =>
+            // GET /api/vacancies
+            app.MapGet("/api/vacancies", async (AppDbContext db) =>
             {
-
-                return Results.Ok(Storage.Vacancies);
-
+                var vacancies = await db.Vacancies.ToListAsync();
+                return Results.Ok(vacancies);
             });
 
-            app.MapGet("/api/vacancies/{id}", (int id) =>
+            // GET /api/vacancies/stats — 
+            app.MapGet("/api/vacancies/stats", async (AppDbContext db) =>
             {
-                foreach(var vacancy in Storage.Vacancies)
-                {
-                    if(vacancy.Id == id)
+                var stats = await db.Vacancies
+                    .Select(v => new
                     {
-                        return Results.Ok(vacancy);
-                    }
-                }
-                return Results.NotFound(new {error = "Вакансии с таким айди не найдено"});
+                        vacancyId = v.Id,
+                        position = v.Position,
+                        company = v.Company,
+                        applicationsCount = v.Applications.Count
+                    })
+                    .ToListAsync();
+
+                return Results.Ok(stats);
             });
 
-            app.MapPost("/api/vacancies", (CreateVacancyDto dto) =>
+            // GET /api/vacancies/{id}
+            app.MapGet("/api/vacancies/{id:int}", async (int id, AppDbContext db) =>
             {
+                var vacancy = await db.Vacancies.FindAsync(id);
+                if (vacancy == null)
+                {
+                    return Results.NotFound(new { error = "Вакансии с таким айди не найдено" });
+                }
+                return Results.Ok(vacancy);
+            });
+
+            // POST /api/vacancies
+            app.MapPost("/api/vacancies", async (CreateVacancyDto? dto, AppDbContext db) =>
+            {
+                if (dto == null)
+                {
+                    return Results.BadRequest(new { error = "Тело запроса обязательно", field = "body" });
+                }
 
                 if (string.IsNullOrWhiteSpace(dto.Position))
                 {
-                    return Results.BadRequest(new {error = "Поле должности является обязательным", field = "position" });
+                    return Results.BadRequest(new { error = "Поле должности является обязательным", field = "position" });
                 }
 
                 if (string.IsNullOrWhiteSpace(dto.Company))
@@ -65,37 +83,47 @@ namespace VacancySite
                     return Results.BadRequest(new { error = "Поле компании является обязательным", field = "company" });
                 }
 
-                if(dto.Salary < 0)
+                if (dto.Salary < 0)
                 {
                     return Results.BadRequest(new { error = "Зарплата не может быть отрицательной", field = "salary" });
                 }
 
-
                 var vacancy = new Vacancy(dto.Position, dto.Company, dto.Salary, dto.IsOpen);
-                Storage.Vacancies.Add(vacancy);
+                db.Vacancies.Add(vacancy);
+                await db.SaveChangesAsync();
+
                 return Results.Created($"/api/vacancies/{vacancy.Id}", vacancy);
             });
 
-
-            app.MapGet("/api/vacancies/{id}/applications", (int id) =>
+            // GET /api/vacancies/{id}/applications
+            app.MapGet("/api/vacancies/{id}/applications", async (int id, AppDbContext db) =>
             {
-                var vacancyExists = Storage.Vacancies.Any(v => v.Id == id);
+                var vacancyExists = await db.Vacancies.AnyAsync(v => v.Id == id);
 
                 if (!vacancyExists)
                 {
                     return Results.NotFound(new { error = "Вакансия не найдена" });
                 }
 
-                var applications = Storage.Applications.Where(a => a.AppliedVacancyId == id).ToList();
+                var applications = await db.Applications
+                    .Where(a => a.AppliedVacancyId == id)
+                    .ToListAsync();
 
                 return Results.Ok(applications);
-
             });
 
-
-            app.MapPost("/api/vacancies/{id}/applications", (int id, CreateApplicationDto dto) =>
+            // POST /api/vacancies/{id}/applications
+            app.MapPost("/api/vacancies/{id}/applications", async (int id, CreateApplicationDto? dto, AppDbContext db) =>
             {
-                var vacancy = Storage.Vacancies.FirstOrDefault(v => v.Id == id);
+
+                if (dto == null)
+                {
+                    return Results.BadRequest(new { error = "Тело запроса обязательно", field = "body" });
+                }
+
+
+                var vacancy = await db.Vacancies.FindAsync(id);
+
                 if (vacancy == null)
                 {
                     return Results.NotFound(new { error = "Вакансия не найдена" });
@@ -106,7 +134,8 @@ namespace VacancySite
                     return Results.Conflict(new { error = "Нельзя откликнуться на закрытую вакансию" });
                 }
 
-                bool alreadyApplied = Storage.Applications.Any(a => a.AppliedVacancyId == id && a.Email == dto.Email);
+                bool alreadyApplied = await db.Applications
+                    .AnyAsync(a => a.AppliedVacancyId == id && a.Email == dto.Email);
                 if (alreadyApplied)
                 {
                     return Results.Conflict(new { error = "Вы уже откликались на эту вакансию с этим email" });
@@ -123,16 +152,23 @@ namespace VacancySite
                 }
 
                 var application = new Application(dto.Name, dto.Email, dto.Letter, id);
-                Storage.Applications.Add(application);
+                db.Applications.Add(application);
 
                 vacancy.CountOfApplications++;
+                await db.SaveChangesAsync();
 
                 return Results.Created($"/api/vacancies/{id}/applications/{application.Id}", application);
             });
 
-            app.MapPatch("/api/vacancies/{id}", (int id, UpdateVacancyDto dto) =>
+            // PATCH /api/vacancies/{id}
+            app.MapPatch("/api/vacancies/{id}", async (int id, UpdateVacancyDto? dto, AppDbContext db) =>
             {
-                var vacancy = Storage.Vacancies.FirstOrDefault(v => v.Id == id);
+                if (dto == null)
+                {
+                    return Results.BadRequest(new { error = "Тело запроса обязательно", field = "body" });
+                }
+
+                var vacancy = await db.Vacancies.FindAsync(id);
                 if (vacancy == null)
                 {
                     return Results.NotFound(new { error = "Вакансия не найдена" });
@@ -152,45 +188,49 @@ namespace VacancySite
                 }
 
                 vacancy.Update(dto.Position, dto.Company, dto.Salary, dto.IsOpen);
+                await db.SaveChangesAsync();
 
                 return Results.Ok(vacancy);
             });
 
-
-            app.MapDelete("/api/vacancies/{id}", (int id) =>
+            // DELETE /api/vacancies/{id}
+            app.MapDelete("/api/vacancies/{id}", async (int id, AppDbContext db) =>
             {
-                var vacancy = Storage.Vacancies.FirstOrDefault(v => v.Id == id);
+                var vacancy = await db.Vacancies.FindAsync(id);
                 if (vacancy == null)
                 {
                     return Results.NotFound(new { error = "Вакансия не найдена" });
                 }
 
-                Storage.Vacancies.Remove(vacancy);
+                db.Vacancies.Remove(vacancy);
+                await db.SaveChangesAsync();
 
                 return Results.NoContent();
             });
 
-            app.MapDelete("/api/vacancies/{vacancyId}/applications/{applicationId}", (int vacancyId, int applicationId) =>
+            // DELETE /api/vacancies/{vacancyId}/applications/{applicationId}
+            app.MapDelete("/api/vacancies/{vacancyId}/applications/{applicationId}", async (int vacancyId, int applicationId, AppDbContext db) =>
             {
-                var application = Storage.Applications.FirstOrDefault(a => a.Id == applicationId && a.AppliedVacancyId == vacancyId);
+                var application = await db.Applications
+                    .FirstOrDefaultAsync(a => a.Id == applicationId && a.AppliedVacancyId == vacancyId);
 
                 if (application == null)
                 {
                     return Results.NotFound(new { error = "Отклик не найден" });
                 }
 
-                Storage.Applications.Remove(application);
+                db.Applications.Remove(application);
 
-                var vacancy = Storage.Vacancies.FirstOrDefault(v => v.Id == vacancyId);
+                var vacancy = await db.Vacancies.FindAsync(vacancyId);
                 if (vacancy != null && vacancy.CountOfApplications > 0)
                 {
                     vacancy.CountOfApplications--;
                 }
 
+                await db.SaveChangesAsync();
+
                 return Results.NoContent();
             });
-
-
 
             app.Run();
         }
