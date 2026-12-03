@@ -9,12 +9,12 @@ namespace VacancySite.Models
         
         public string Email { get; set; }
 
-        public string Letter {  get;  set; }
+        public string? Letter { get; set; }
 
         public int AppliedVacancyId { get; set; }
 
         public Application() { }
-        public Application(string name, string email, string letter, int appliedVacancyId)
+        public Application(string name, string? email, string letter, int appliedVacancyId)
         {
             Name = name;
             Email = email;

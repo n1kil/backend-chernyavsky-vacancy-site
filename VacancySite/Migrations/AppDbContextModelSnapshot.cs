@@ -37,7 +37,6 @@ namespace VacancySite.Migrations
                         .HasColumnType("text");
 
                     b.Property<string>("Letter")
-                        .IsRequired()
                         .HasColumnType("text");
 
                     b.Property<string>("Name")

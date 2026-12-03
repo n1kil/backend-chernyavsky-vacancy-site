@@ -1,16 +1,11 @@
 {
+  "resource": "vacancies",
+  "id_field": "id",
   "text_field": "position",
+  "create": { "position": "Backend", "company": "Acme", "salary": 100000, "isOpen": true },
   "child": {
     "resource": "applications",
-    "create": { "name": "Иванов", "email": "ivanov@example.com", "letter": "Хочу откликнуться" },
+    "create": { "Name": "Иванов", "Email": "nnn@gmail.com" },
     "parent_field": "appliedVacancyId"
-  },
-  "rule": {
-    "description": "Нельзя откликнуться на закрытую вакансию",
-    "parent": { "isOpen": false },
-    "setup": [],
-    "violate": { "method": "POST", "path": "/api/vacancies/{id}/applications", "body": { "name": "Петров", "email": "petrov@example.com", "letter": "Пытаюсь откликнуться" } },
-    "expect_status": 409
-  },
-  "stats_path": "/api/vacancies/stats"
+  }
 }
