@@ -3,9 +3,21 @@
   "id_field": "id",
   "text_field": "position",
   "create": { "position": "Backend", "company": "Acme", "salary": 100000, "isOpen": true },
+  "update": { "position": "Updated", "salary": 120000 },
   "child": {
     "resource": "applications",
-    "create": { "Name": "Иванов", "Email": "nnn@gmail.com" },
+    "create": { "name": "Иванов", "email": "nnn@gmail.com", "letter": "Сопроводительное" },
     "parent_field": "appliedVacancyId"
+  },
+  "auth": {
+    "scheme": "bearer",
+    "register_path": "/auth/register",
+    "login_path": "/auth/login",
+    "me_path": "/auth/me",
+    "login_field": "login",
+    "password_field": "password",
+    "token_field": "access_token",
+    "owner_field": "ownerId",
+    "admin": { "username": "admin", "password": "111" }
   }
 }

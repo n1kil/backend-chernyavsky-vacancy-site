@@ -1,19 +1,27 @@
+п»їusing DotNetEnv;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.IdentityModel.Tokens;
 using System;
+using System.Collections.Generic;
+using System.IdentityModel.Tokens.Jwt;
 using System.Linq;
+using System.Security.Claims;
+using System.Text;
+using System.Threading.Tasks;
 using VacancySite.Data;
 using VacancySite.Models;
-using Microsoft.EntityFrameworkCore;
-using DotNetEnv;
 
 namespace VacancySite
 {
     public class Program
     {
-        public static void Main(string[] args)
+        public static async Task Main(string[] args)
         {
             var builder = WebApplication.CreateBuilder(args);
 
@@ -22,23 +30,227 @@ namespace VacancySite
 
             if (string.IsNullOrEmpty(connectionString))
             {
-                throw new Exception("DATABASE_URL не найден в .env");
+                throw new Exception("DATABASE_URL РЅРµ РЅР°Р№РґРµРЅ РІ .env");
             }
 
             builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connectionString));
 
+            var jwtSecret = Environment.GetEnvironmentVariable("JWT_SECRET");
+            var jwtLifetime = int.Parse(Environment.GetEnvironmentVariable("JWT_LIFETIME_MINUTES") ?? "60");
+
+            builder.Services.AddAuthentication("Bearer").AddJwtBearer("Bearer", options =>
+            {
+                options.TokenValidationParameters = new()
+                {
+                    ValidateIssuer = false,
+                    ValidateAudience = false,
+                    ValidateLifetime = true,                 
+                    ValidateIssuerSigningKey = true,
+                    IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSecret)),
+                    ClockSkew = TimeSpan.Zero
+                };
+            });
+
+
+
+
             var app = builder.Build();
+
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var adminLogin = Environment.GetEnvironmentVariable("ADMIN_LOGIN");
+                var adminPass = Environment.GetEnvironmentVariable("ADMIN_PASSWORD");
+                if (!string.IsNullOrWhiteSpace(adminLogin) && !string.IsNullOrWhiteSpace(adminPass)
+                    && !await db.Users.AnyAsync(u => u.Login == adminLogin))
+                {
+                    db.Users.Add(new User
+                    {
+                        Login = adminLogin,
+                        PasswordHash = BCrypt.Net.BCrypt.HashPassword(adminPass),
+                        Role = "admin"
+                    });
+                    await db.SaveChangesAsync();
+                }
+            }
+
+            app.Use(async (context, next) =>
+            {
+                var path = context.Request.Path.Value ?? "";
+                var method = context.Request.Method;
+
+                bool isWrite = method is "POST" or "PATCH" or "PUT" or "DELETE";
+                bool isPublic = path.StartsWith("/auth/") || path == "/health";
+                bool needsAuth = isWrite && !isPublic;
+
+                var header = context.Request.Headers.Authorization.ToString();
+
+                if (header.StartsWith("Bearer "))
+                {
+                    var result = await context.AuthenticateAsync("Bearer");
+                    if (result.Succeeded)
+                    {
+                        var idStr = result.Principal?.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+                        if (int.TryParse(idStr, out var uid))
+                        {
+                            var db = context.RequestServices.GetRequiredService<AppDbContext>();
+                            var user = await db.Users.FindAsync(uid);
+                            if (user is not null)
+                                context.Items["User"] = user;
+                        }
+                    }
+                    else if (needsAuth)
+                    {
+                        context.Response.StatusCode = 401;
+                        return;
+                    }
+                }
+                else if (header.StartsWith("Basic "))
+                {
+                    try
+                    {
+                        var raw = Encoding.UTF8.GetString(Convert.FromBase64String(header["Basic ".Length..]));
+                        var sep = raw.IndexOf(':');
+                        if (sep >= 0)
+                        {
+                            var login = raw[..sep];
+                            var password = raw[(sep + 1)..];
+
+                            var db = context.RequestServices.GetRequiredService<AppDbContext>();
+                            var user = await db.Users.FirstOrDefaultAsync(u => u.Login == login);
+
+                            if (user is not null && BCrypt.Net.BCrypt.Verify(password, user.PasswordHash))
+                            {
+                                context.Items["User"] = user;
+                            }
+                            else if (needsAuth)
+                            {
+                                context.Response.StatusCode = 401;
+                                return;
+                            }
+                        }
+                        else if (needsAuth)
+                        {
+                            context.Response.StatusCode = 401;
+                            return;
+                        }
+                    }
+                    catch
+                    {
+                        if (needsAuth)
+                        {
+                            context.Response.StatusCode = 401;
+                            return;
+                        }
+                    }
+                }
+                else if (needsAuth)
+                {
+                    context.Response.StatusCode = 401;
+                    return;
+                }
+
+                if ((method is "PATCH" or "DELETE") && path.StartsWith("/api/vacancies/"))
+                {
+                    var user = context.Items["User"] as User;
+                    if (user is null)
+                    {
+                        context.Response.StatusCode = 401;
+                        return;
+                    }
+
+                    var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length >= 3 && int.TryParse(parts[2], out var vid))
+                    {
+                        var db = context.RequestServices.GetRequiredService<AppDbContext>();
+                        var vacancy = await db.Vacancies.FindAsync(vid);
+                        if (vacancy is not null && vacancy.OwnerId != user.Id && user.Role != "admin")
+                        {
+                            context.Response.StatusCode = 403;
+                            return;
+                        }
+                    }
+                }
+
+                await next();
+            });
+
+            var loginAttempts = new System.Collections.Concurrent.ConcurrentDictionary<string, List<DateTime>>();
+
+            app.MapPost("/auth/login", async (LoginDto dto, AppDbContext db) =>
+            {
+                var key = dto.Login;
+                var now = DateTime.UtcNow;
+                var list = loginAttempts.GetOrAdd(key, _ => new List<DateTime>());
+                lock (list)
+                {
+                    list.RemoveAll(t => (now - t).TotalSeconds > 60); 
+                    if (list.Count >= 5) return Results.StatusCode(429);
+                }
+
+                var user = await db.Users.FirstOrDefaultAsync(u => u.Login == dto.Login);
+                if (user is null || !BCrypt.Net.BCrypt.Verify(dto.Password, user.PasswordHash))
+                {
+                    lock (list) list.Add(now);                         
+                    return Results.Unauthorized();
+                }
+
+                loginAttempts.TryRemove(key, out _);
+
+                var token = new JwtSecurityToken(
+                    claims: new[]
+                    {
+                        new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
+                        new Claim(ClaimTypes.Name, user.Login),
+                        new Claim(ClaimTypes.Role, user.Role)
+                    },
+                    expires: DateTime.UtcNow.AddMinutes(jwtLifetime),
+                    signingCredentials: new SigningCredentials(
+                        new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSecret)),
+                        SecurityAlgorithms.HmacSha256));
+
+                return Results.Ok(new { access_token = new JwtSecurityTokenHandler().WriteToken(token) });
+            });
+
+
+            app.MapPost("/auth/register", async (RegisterDto dto, AppDbContext db) =>
+            {
+                if (string.IsNullOrWhiteSpace(dto.Login) || string.IsNullOrWhiteSpace(dto.Password))
+                    return Results.BadRequest(new { error = "Login Рё Password РѕР±СЏР·Р°С‚РµР»СЊРЅС‹" });
+
+                if (await db.Users.AnyAsync(u => u.Login == dto.Login))
+                    return Results.Conflict(new { error = "РџРѕР»СЊР·РѕРІР°С‚РµР»СЊ СЃ С‚Р°РєРёРј Р»РѕРіРёРЅРѕРј СѓР¶Рµ СЃСѓС‰РµСЃС‚РІСѓРµС‚" });
+
+                var user = new User
+                {
+                    Login = dto.Login,
+                    PasswordHash = BCrypt.Net.BCrypt.HashPassword(dto.Password),
+                    Role = "user"                       
+                };
+                db.Users.Add(user);
+                await db.SaveChangesAsync();
+
+                return Results.Created("/auth/me", new { user.Id, user.Login });
+            });
+
+            app.MapGet("/auth/me", (HttpContext ctx) =>
+            {
+                var user = ctx.Items["User"] as User;
+                if (user is null) return Results.Unauthorized();
+                return Results.Ok(new { user.Id, user.Login, user.Role });   
+            });
+
+
+
 
             app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 
-            // GET /api/vacancies
             app.MapGet("/api/vacancies", async (AppDbContext db) =>
             {
                 var vacancies = await db.Vacancies.ToListAsync();
                 return Results.Ok(vacancies);
             });
 
-            // GET /api/vacancies/stats — 
             app.MapGet("/api/vacancies/stats", async (AppDbContext db) =>
             {
                 var stats = await db.Vacancies
@@ -54,55 +266,57 @@ namespace VacancySite
                 return Results.Ok(stats);
             });
 
-            // GET /api/vacancies/{id}
             app.MapGet("/api/vacancies/{id:int}", async (int id, AppDbContext db) =>
             {
                 var vacancy = await db.Vacancies.FindAsync(id);
                 if (vacancy == null)
                 {
-                    return Results.NotFound(new { error = "Вакансии с таким айди не найдено" });
+                    return Results.NotFound(new { error = "Р’Р°РєР°РЅСЃРёРё СЃ С‚Р°РєРёРј Р°Р№РґРё РЅРµ РЅР°Р№РґРµРЅРѕ" });
                 }
                 return Results.Ok(vacancy);
             });
 
-            // POST /api/vacancies
-            app.MapPost("/api/vacancies", async (CreateVacancyDto? dto, AppDbContext db) =>
+            app.MapPost("/api/vacancies", async (CreateVacancyDto? dto, HttpContext ctx, AppDbContext db) =>
             {
+                var user = ctx.Items["User"] as User;
+                if (user is null) return Results.Unauthorized();
+
                 if (dto == null)
                 {
-                    return Results.BadRequest(new { error = "Тело запроса обязательно", field = "body" });
+                    return Results.BadRequest(new { error = "РўРµР»Рѕ Р·Р°РїСЂРѕСЃР° РѕР±СЏР·Р°С‚РµР»СЊРЅРѕ", field = "body" });
                 }
 
                 if (string.IsNullOrWhiteSpace(dto.Position))
                 {
-                    return Results.BadRequest(new { error = "Поле должности является обязательным", field = "position" });
+                    return Results.BadRequest(new { error = "РџРѕР»Рµ РґРѕР»Р¶РЅРѕСЃС‚Рё СЏРІР»СЏРµС‚СЃСЏ РѕР±СЏР·Р°С‚РµР»СЊРЅС‹Рј", field = "position" });
                 }
 
                 if (string.IsNullOrWhiteSpace(dto.Company))
                 {
-                    return Results.BadRequest(new { error = "Поле компании является обязательным", field = "company" });
+                    return Results.BadRequest(new { error = "РџРѕР»Рµ РєРѕРјРїР°РЅРёРё СЏРІР»СЏРµС‚СЃСЏ РѕР±СЏР·Р°С‚РµР»СЊРЅС‹Рј", field = "company" });
                 }
 
                 if (dto.Salary < 0)
                 {
-                    return Results.BadRequest(new { error = "Зарплата не может быть отрицательной", field = "salary" });
+                    return Results.BadRequest(new { error = "Р—Р°СЂРїР»Р°С‚Р° РЅРµ РјРѕР¶РµС‚ Р±С‹С‚СЊ РѕС‚СЂРёС†Р°С‚РµР»СЊРЅРѕР№", field = "salary" });
                 }
 
-                var vacancy = new Vacancy(dto.Position, dto.Company, dto.Salary, dto.IsOpen);
+                var vacancy = new Vacancy(dto.Position, dto.Company, dto.Salary, dto.IsOpen)
+                {
+                    OwnerId = user.Id              
+                };
                 db.Vacancies.Add(vacancy);
                 await db.SaveChangesAsync();
-
                 return Results.Created($"/api/vacancies/{vacancy.Id}", vacancy);
             });
 
-            // GET /api/vacancies/{id}/applications
             app.MapGet("/api/vacancies/{id}/applications", async (int id, AppDbContext db) =>
             {
                 var vacancyExists = await db.Vacancies.AnyAsync(v => v.Id == id);
 
                 if (!vacancyExists)
                 {
-                    return Results.NotFound(new { error = "Вакансия не найдена" });
+                    return Results.NotFound(new { error = "Р’Р°РєР°РЅСЃРёСЏ РЅРµ РЅР°Р№РґРµРЅР°" });
                 }
 
                 var applications = await db.Applications
@@ -112,13 +326,12 @@ namespace VacancySite
                 return Results.Ok(applications);
             });
 
-            // POST /api/vacancies/{id}/applications
             app.MapPost("/api/vacancies/{id}/applications", async (int id, CreateApplicationDto? dto, AppDbContext db) =>
             {
 
                 if (dto == null)
                 {
-                    return Results.BadRequest(new { error = "Тело запроса обязательно", field = "body" });
+                    return Results.BadRequest(new { error = "РўРµР»Рѕ Р·Р°РїСЂРѕСЃР° РѕР±СЏР·Р°С‚РµР»СЊРЅРѕ", field = "body" });
                 }
 
 
@@ -126,29 +339,29 @@ namespace VacancySite
 
                 if (vacancy == null)
                 {
-                    return Results.NotFound(new { error = "Вакансия не найдена" });
+                    return Results.NotFound(new { error = "Р’Р°РєР°РЅСЃРёСЏ РЅРµ РЅР°Р№РґРµРЅР°" });
                 }
 
                 if (!vacancy.IsOpen)
                 {
-                    return Results.Conflict(new { error = "Нельзя откликнуться на закрытую вакансию" });
+                    return Results.Conflict(new { error = "РќРµР»СЊР·СЏ РѕС‚РєР»РёРєРЅСѓС‚СЊСЃСЏ РЅР° Р·Р°РєСЂС‹С‚СѓСЋ РІР°РєР°РЅСЃРёСЋ" });
                 }
 
                 bool alreadyApplied = await db.Applications
                     .AnyAsync(a => a.AppliedVacancyId == id && a.Email == dto.Email);
                 if (alreadyApplied)
                 {
-                    return Results.Conflict(new { error = "Вы уже откликались на эту вакансию с этим email" });
+                    return Results.Conflict(new { error = "Р’С‹ СѓР¶Рµ РѕС‚РєР»РёРєР°Р»РёСЃСЊ РЅР° СЌС‚Сѓ РІР°РєР°РЅСЃРёСЋ СЃ СЌС‚РёРј email" });
                 }
 
                 if (string.IsNullOrWhiteSpace(dto.Name))
                 {
-                    return Results.BadRequest(new { error = "Поле Name обязательно", field = "name" });
+                    return Results.BadRequest(new { error = "РџРѕР»Рµ Name РѕР±СЏР·Р°С‚РµР»СЊРЅРѕ", field = "name" });
                 }
 
                 if (string.IsNullOrWhiteSpace(dto.Email) || !dto.Email.Contains("@"))
                 {
-                    return Results.BadRequest(new { error = "Некорректный Email", field = "email" });
+                    return Results.BadRequest(new { error = "РќРµРєРѕСЂСЂРµРєС‚РЅС‹Р№ Email", field = "email" });
                 }
 
                 var application = new Application(dto.Name, dto.Email, dto.Letter, id);
@@ -160,31 +373,30 @@ namespace VacancySite
                 return Results.Created($"/api/vacancies/{id}/applications/{application.Id}", application);
             });
 
-            // PATCH /api/vacancies/{id}
             app.MapPatch("/api/vacancies/{id}", async (int id, UpdateVacancyDto? dto, AppDbContext db) =>
             {
                 if (dto == null)
                 {
-                    return Results.BadRequest(new { error = "Тело запроса обязательно", field = "body" });
+                    return Results.BadRequest(new { error = "РўРµР»Рѕ Р·Р°РїСЂРѕСЃР° РѕР±СЏР·Р°С‚РµР»СЊРЅРѕ", field = "body" });
                 }
 
                 var vacancy = await db.Vacancies.FindAsync(id);
                 if (vacancy == null)
                 {
-                    return Results.NotFound(new { error = "Вакансия не найдена" });
+                    return Results.NotFound(new { error = "Р’Р°РєР°РЅСЃРёСЏ РЅРµ РЅР°Р№РґРµРЅР°" });
                 }
 
                 if (dto.Position != null && string.IsNullOrWhiteSpace(dto.Position))
                 {
-                    return Results.BadRequest(new { error = "Поле Position не может быть пустым", field = "position" });
+                    return Results.BadRequest(new { error = "РџРѕР»Рµ Position РЅРµ РјРѕР¶РµС‚ Р±С‹С‚СЊ РїСѓСЃС‚С‹Рј", field = "position" });
                 }
                 if (dto.Company != null && string.IsNullOrWhiteSpace(dto.Company))
                 {
-                    return Results.BadRequest(new { error = "Поле Company не может быть пустым", field = "company" });
+                    return Results.BadRequest(new { error = "РџРѕР»Рµ Company РЅРµ РјРѕР¶РµС‚ Р±С‹С‚СЊ РїСѓСЃС‚С‹Рј", field = "company" });
                 }
                 if (dto.Salary != null && dto.Salary < 0)
                 {
-                    return Results.BadRequest(new { error = "Зарплата не может быть отрицательной", field = "salary" });
+                    return Results.BadRequest(new { error = "Р—Р°СЂРїР»Р°С‚Р° РЅРµ РјРѕР¶РµС‚ Р±С‹С‚СЊ РѕС‚СЂРёС†Р°С‚РµР»СЊРЅРѕР№", field = "salary" });
                 }
 
                 vacancy.Update(dto.Position, dto.Company, dto.Salary, dto.IsOpen);
@@ -193,13 +405,12 @@ namespace VacancySite
                 return Results.Ok(vacancy);
             });
 
-            // DELETE /api/vacancies/{id}
             app.MapDelete("/api/vacancies/{id}", async (int id, AppDbContext db) =>
             {
                 var vacancy = await db.Vacancies.FindAsync(id);
                 if (vacancy == null)
                 {
-                    return Results.NotFound(new { error = "Вакансия не найдена" });
+                    return Results.NotFound(new { error = "Р’Р°РєР°РЅСЃРёСЏ РЅРµ РЅР°Р№РґРµРЅР°" });
                 }
 
                 db.Vacancies.Remove(vacancy);
@@ -208,7 +419,6 @@ namespace VacancySite
                 return Results.NoContent();
             });
 
-            // DELETE /api/vacancies/{vacancyId}/applications/{applicationId}
             app.MapDelete("/api/vacancies/{vacancyId}/applications/{applicationId}", async (int vacancyId, int applicationId, AppDbContext db) =>
             {
                 var application = await db.Applications
@@ -216,7 +426,7 @@ namespace VacancySite
 
                 if (application == null)
                 {
-                    return Results.NotFound(new { error = "Отклик не найден" });
+                    return Results.NotFound(new { error = "РћС‚РєР»РёРє РЅРµ РЅР°Р№РґРµРЅ" });
                 }
 
                 db.Applications.Remove(application);
