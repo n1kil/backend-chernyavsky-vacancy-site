@@ -41,8 +41,15 @@ dotnet run
 
 ```mermaid
 erDiagram
+    User ||--o{ Vacancy : "owns"
     Vacancy ||--o{ Application : "has"
 
+    User {
+        int Id PK
+        string Login
+        string PasswordHash
+        string Role
+    }
     Vacancy {
         int Id PK
         string Position
@@ -50,8 +57,8 @@ erDiagram
         decimal Salary
         bool IsOpen
         int CountOfApplications
+        int OwnerId FK
     }
-
     Application {
         int Id PK
         string Name
