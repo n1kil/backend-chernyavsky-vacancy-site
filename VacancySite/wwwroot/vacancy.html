@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Вакансия</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <p><a href="/">← К списку</a></p>
+  <h1 id="vacancy-title"></h1>
+  <p id="vacancy-info"></p>
+  <p id="message" role="status"></p>
+
+  <h2>Отклики</h2>
+  <ul id="applications"></ul>
+
+  <p id="login-hint" hidden>
+    <a href="/">Войдите на главной странице</a>, чтобы откликнуться.
+  </p>
+
+  <form id="application-form">
+    <input id="app-name" placeholder="Имя" required>
+    <input id="app-email" type="email" placeholder="Email" required>
+    <textarea id="app-letter" placeholder="Сопроводительное письмо"></textarea>
+    <button type="submit">Откликнуться</button>
+  </form>
+
+  <script src="/vacancy.js"></script>
+</body>
+</html>
