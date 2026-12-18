@@ -13,6 +13,7 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Linq;
 using System.Security.Claims;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using VacancySite.Data;
 using VacancySite.Models;
@@ -55,6 +56,14 @@ namespace VacancySite
             
 
             var app = builder.Build();
+
+            app.Use(async (context, next) =>
+            {
+                context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+                context.Response.Headers["Content-Security-Policy"] =
+                    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+                await next();
+            });
 
             app.UseDefaultFiles();
             app.UseStaticFiles();
@@ -183,6 +192,14 @@ namespace VacancySite
 
             var loginAttempts = new System.Collections.Concurrent.ConcurrentDictionary<string, List<DateTime>>();
 
+            var sseSubscribers = new System.Collections.Concurrent.ConcurrentBag<System.Threading.Channels.Channel<string>>();
+
+            void NotifyVacanciesChanged(string text)
+            {
+                foreach (var ch in sseSubscribers)
+                    ch.Writer.TryWrite(text);
+            }
+
             app.MapPost("/auth/login", async (LoginDto dto, AppDbContext db) =>
             {
                 var key = dto.Login;
@@ -257,6 +274,31 @@ namespace VacancySite
                 return Results.Ok(vacancies);
             });
 
+            app.MapGet("/api/events", async (HttpContext ctx, CancellationToken ct) =>
+            {
+                ctx.Response.Headers.ContentType = "text/event-stream";
+                ctx.Response.Headers.CacheControl = "no-cache";
+                ctx.Response.Headers["X-Accel-Buffering"] = "no";
+
+                await ctx.Response.WriteAsync(": connected\n\n", ct);
+                await ctx.Response.Body.FlushAsync(ct);
+
+                var ch = System.Threading.Channels.Channel.CreateUnbounded<string>();
+                sseSubscribers.Add(ch);
+                try
+                {
+                    await foreach (var msg in ch.Reader.ReadAllAsync(ct))
+                    {
+                        await ctx.Response.WriteAsync($"data: {msg}\n\n", ct);
+                        await ctx.Response.Body.FlushAsync(ct);
+                    }
+                }
+                finally
+                {
+                    sseSubscribers.TryTake(out _);
+                }
+            });
+
             app.MapGet("/api/vacancies/stats", async (AppDbContext db) =>
             {
                 var stats = await db.Vacancies
@@ -313,6 +355,9 @@ namespace VacancySite
                 };
                 db.Vacancies.Add(vacancy);
                 await db.SaveChangesAsync();
+
+                NotifyVacanciesChanged(vacancy.Position);
+
                 return Results.Created($"/api/vacancies/{vacancy.Id}", vacancy);
             });
 
@@ -376,6 +421,7 @@ namespace VacancySite
                 vacancy.CountOfApplications++;
                 await db.SaveChangesAsync();
 
+
                 return Results.Created($"/api/vacancies/{id}/applications/{application.Id}", application);
             });
 
@@ -408,6 +454,8 @@ namespace VacancySite
                 vacancy.Update(dto.Position, dto.Company, dto.Salary, dto.IsOpen);
                 await db.SaveChangesAsync();
 
+                NotifyVacanciesChanged(vacancy.Position);
+
                 return Results.Ok(vacancy);
             });
 
@@ -421,6 +469,8 @@ namespace VacancySite
 
                 db.Vacancies.Remove(vacancy);
                 await db.SaveChangesAsync();
+
+                NotifyVacanciesChanged("deleted");
 
                 return Results.NoContent();
             });

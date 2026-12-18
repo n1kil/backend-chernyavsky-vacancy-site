@@ -99,6 +99,9 @@ async function loadVacancies() {
   }
 }
 
+const es = new EventSource('/api/events');
+es.onmessage = () => { loadVacancies(); };
+
 document.getElementById('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
