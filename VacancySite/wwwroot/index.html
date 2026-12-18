@@ -27,6 +27,16 @@
     <button type="submit">Создать</button>
   </form>
 
+  <form id="edit-form" hidden>
+    <input type="hidden" id="edit-id">
+    <input id="edit-position" placeholder="Должность" required>
+    <input id="edit-company" placeholder="Компания" required>
+    <input id="edit-salary" type="number" placeholder="Зарплата" required>
+    <label><input id="edit-isOpen" type="checkbox"> Открыта</label>
+    <button type="submit">Сохранить</button>
+    <button type="button" id="edit-cancel">Отмена</button>
+  </form>
+
   <ul id="vacancies"></ul>
 
   <script src="/app.js"></script>

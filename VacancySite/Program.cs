@@ -79,6 +79,9 @@ namespace VacancySite
 
             app.Use(async (context, next) =>
             {
+                context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+                context.Response.Headers["Content-Security-Policy"] =  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+
                 var path = context.Request.Path.Value ?? "";
                 var method = context.Request.Method;
 

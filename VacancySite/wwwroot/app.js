@@ -44,6 +44,15 @@ async function refreshAuth() {
   document.getElementById('logout-btn').hidden = !me;
 }
 
+function openEdit(v) {
+  document.getElementById('edit-id').value = v.id;
+  document.getElementById('edit-position').value = v.position;
+  document.getElementById('edit-company').value = v.company;
+  document.getElementById('edit-salary').value = v.salary;
+  document.getElementById('edit-isOpen').checked = v.isOpen;
+  document.getElementById('edit-form').hidden = false;
+}
+
 async function loadVacancies() {
   try {
     const list = await api('/api/vacancies');
@@ -56,6 +65,18 @@ async function loadVacancies() {
       const span = document.createElement('span');
       span.textContent = `${v.position} — ${v.company} (${v.salary})`;
       li.appendChild(span);
+
+      const link = document.createElement('a');
+      link.href = `/vacancy.html?id=${encodeURIComponent(v.id)}`;
+      link.textContent = 'Открыть';
+      li.appendChild(link);
+
+      const edit = document.createElement('button');
+      edit.className = 'edit-btn';
+      edit.textContent = 'Редактировать';
+      edit.hidden = !getToken();
+      edit.addEventListener('click', () => openEdit(v));
+      li.appendChild(edit);
 
       const del = document.createElement('button');
       del.className = 'delete-btn';
@@ -117,6 +138,31 @@ document.getElementById('create-form').addEventListener('submit', async (e) => {
       })
     });
     e.target.reset();
+    showMessage('');
+    await loadVacancies();
+  } catch (err) {
+    showMessage(err.message);
+  }
+});
+
+document.getElementById('edit-cancel').addEventListener('click', () => {
+  document.getElementById('edit-form').hidden = true;
+});
+
+document.getElementById('edit-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = document.getElementById('edit-id').value;
+  try {
+    await api(`/api/vacancies/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        position: document.getElementById('edit-position').value,
+        company: document.getElementById('edit-company').value,
+        salary: Number(document.getElementById('edit-salary').value),
+        isOpen: document.getElementById('edit-isOpen').checked
+      })
+    });
+    document.getElementById('edit-form').hidden = true;
     showMessage('');
     await loadVacancies();
   } catch (err) {
